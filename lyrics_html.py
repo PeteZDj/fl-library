@@ -8,11 +8,19 @@ import re
 
 
 MAX_DOCUMENT_BYTES = 8 * 1024 * 1024
-ELEMENTS = set("b strong i em u s strike h1 h2 h3 p div ul ol li blockquote br hr a img pre code".split())
+ELEMENTS = set("b strong i em u s strike h1 h2 h3 p div ul ol li blockquote br hr a img pre code span font".split())
 VOID = {"br", "hr", "img"}
 SKIP = {"script", "style", "iframe", "object", "template", "svg", "math"}
 IMAGE = re.compile(r"data:image/(?:png|jpeg|gif|webp);base64,([A-Za-z0-9+/=]+)")
 IMAGE_HEADERS = (b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF87a", b"GIF89a")
+FOREGROUND = re.compile(r"#[0-9a-f]{3}(?:[0-9a-f]{3})?|rgb\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*\)", re.IGNORECASE)
+
+
+def color_style(attributes):
+    styles = dict(tuple(part.strip() for part in rule.split(":", 1))
+                  for rule in (attributes.get("style") or "").split(";") if ":" in rule)
+    color = styles.get("color") or attributes.get("color") or ""
+    return f' style="color:{color}"' if FOREGROUND.fullmatch(color) else ""
 
 
 class LyricsMarkup(HTMLParser):
@@ -45,9 +53,9 @@ class LyricsMarkup(HTMLParser):
         elif tag == "a":
             href = (attributes.get("href") or "").strip()
             link = f' href="{escape(href, quote=True)}" rel="noreferrer"' if href.startswith(("https://", "http://", "mailto:")) else ""
-            self.parts.append(f"<a{link}>")
+            self.parts.append(f"<a{link}{color_style(attributes)}>")
         else:
-            self.parts.append(f"<{tag}>")
+            self.parts.append(f"<{tag}{color_style(attributes)}>")
         if tag not in VOID:
             self.open_tags.append(tag)
 

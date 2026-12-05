@@ -12,9 +12,15 @@ class LibraryDatabase:
         self.path = directory / "fl-library.sqlite3"
         with self.connect() as db:
             db.execute("CREATE TABLE IF NOT EXISTS library_data (name TEXT PRIMARY KEY, payload TEXT NOT NULL)")
-            db.execute("CREATE TABLE IF NOT EXISTS lyrics (project_id TEXT PRIMARY KEY, html TEXT NOT NULL, author TEXT NOT NULL DEFAULT '')")
-            if "author" not in {column[1] for column in db.execute("PRAGMA table_info(lyrics)")}:
+            db.execute("""CREATE TABLE IF NOT EXISTS lyrics (
+                project_id TEXT PRIMARY KEY, html TEXT NOT NULL, author TEXT NOT NULL DEFAULT '',
+                references_text TEXT NOT NULL DEFAULT ''
+            )""")
+            lyric_columns = {column[1] for column in db.execute("PRAGMA table_info(lyrics)")}
+            if "author" not in lyric_columns:
                 db.execute("ALTER TABLE lyrics ADD COLUMN author TEXT NOT NULL DEFAULT ''")
+            if "references_text" not in lyric_columns:
+                db.execute("ALTER TABLE lyrics ADD COLUMN references_text TEXT NOT NULL DEFAULT ''")
             for key, filename in (("music", "music-library.json"), ("notes", "library-notes.json")):
                 if db.execute("SELECT 1 FROM library_data WHERE name = ?", (key,)).fetchone() is None:
                     source = directory / filename
@@ -38,12 +44,15 @@ class LibraryDatabase:
 
     def lyrics(self, project_id):
         with self.connect() as db:
-            row = db.execute("SELECT html, author FROM lyrics WHERE project_id = ?", (project_id,)).fetchone()
-        return dict(zip(("html", "author"), row)) if row else {"html": "", "author": ""}
+            row = db.execute("SELECT html, author, references_text FROM lyrics WHERE project_id = ?", (project_id,)).fetchone()
+        return dict(zip(("html", "author", "references"), row or ("", "", "")))
 
-    def save_lyrics(self, project_id, html, author):
+    def save_lyrics(self, project_id, html, author, references=None):
         with self.connect() as db:
-            db.execute("INSERT OR REPLACE INTO lyrics (project_id, html, author) VALUES (?, ?, ?)", (project_id, html, author))
+            db.execute("""INSERT INTO lyrics (project_id, html, author, references_text) VALUES (?, ?, ?, COALESCE(?, ''))
+                          ON CONFLICT(project_id) DO UPDATE SET html = excluded.html, author = excluded.author,
+                          references_text = COALESCE(?, lyrics.references_text)""",
+                       (project_id, html, author, references, references))
 
     def backup(self):
         with TemporaryDirectory() as folder:

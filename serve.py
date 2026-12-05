@@ -512,8 +512,9 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_error(404)
             return
         try:
+            max_reference_chars = 12000
             size = int(self.headers.get("Content-Length", "0"))
-            if not 0 < size <= MAX_DOCUMENT_BYTES + 1024:
+            if not 0 < size <= MAX_DOCUMENT_BYTES + max_reference_chars * 6 + 2048:
                 raise ValueError("Keep each lyrics document under 8 MB.")
             payload = json.loads(self.rfile.read(size))
             if not isinstance(payload, dict):
@@ -524,9 +525,14 @@ class Handler(SimpleHTTPRequestHandler):
             if not isinstance(author, str) or len(author) > 160:
                 raise ValueError("Use up to 160 characters for the author.")
             author = author.strip()
-            if not preview:
-                self.server.database.save_lyrics(project_id, html, author)
-            self.write_json({"html": html, "author": author})
+            references = payload.get("references")
+            if "references" in payload and (not isinstance(references, str) or len(references) > max_reference_chars):
+                raise ValueError("Keep lyric references under 12,000 characters.")
+            if preview:
+                self.write_json({"html": html, "author": author})
+                return
+            self.server.database.save_lyrics(project_id, html, author, references)
+            self.write_json(self.server.database.lyrics(project_id))
         except (ValueError, UnicodeError) as error:
             self.write_json({"error": str(error)}, 400)
         except (OSError, sqlite3.Error):

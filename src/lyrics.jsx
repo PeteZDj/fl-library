@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Bold, Code2, Heading2, ImagePlus, Italic, List, ListOrdered, Maximize2, Quote, Underline } from "lucide-react";
+import { Bold, Code2, Heading2, ImagePlus, Italic, Link2, List, ListOrdered, Maximize2, Palette, Quote, Underline } from "lucide-react";
 import { getJSON } from "./api.js";
 import { AnalyzeButton, TonalTags } from "./music_ui.jsx";
+import { formatLyricPaste } from "./lyrics_paste.js";
 
 const formats = [
   ["Bold", Bold, "bold"], ["Italic", Italic, "italic"], ["Underline", Underline, "underline"],
@@ -10,33 +11,59 @@ const formats = [
 ];
 const imageType = /^image\/(?:png|jpeg|gif|webp)$/;
 const sections = ["Title", "Verse", "Pre-Chorus", "Chorus", "Bridge", "Outro"];
+const textColors = [
+  ["Slate", "#475569"], ["Blue", "#2757b8"], ["Purple", "#7c3aaa"],
+  ["Rose", "#a62957"], ["Teal", "#11746d"], ["Amber", "#a24b16"],
+];
+
+function referenceUrls(text) {
+  const urls = new Set();
+  for (const match of text.matchAll(/https?:\/\/[^\s<>"']+/gi)) {
+    let value = match[0].replace(/[.,;!?\]}]+$/, "");
+    while (value.endsWith(")") && value.split(")").length > value.split("(").length) value = value.slice(0, -1);
+    try { urls.add(new URL(value).href); } catch { /* Incomplete URLs stay in the note. */ }
+  }
+  return [...urls];
+}
 
 export function LyricsEditor({ id, title, drafts, track, info, onAnalyze, onExpand, onDone }) {
   const editor = useRef(null);
   const upload = useRef(null);
   const selection = useRef(null);
+  const draftMetadata = useRef({ author: "", references: "" });
   const [sourceMode, setSourceMode] = useState(false);
   const [source, setSource] = useState("");
   const [author, setAuthor] = useState("");
+  const [references, setReferences] = useState("");
+  const [colorMenu, setColorMenu] = useState(false);
+  const [color, setColor] = useState("#2757b8");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const path = `/api/lyrics/${id}`;
+  const links = referenceUrls(references);
 
   useEffect(() => {
     let active = true;
+    function restoreMetadata(document) {
+      const author = document.author || "";
+      const references = document.references || "";
+      draftMetadata.current = { author, references };
+      setAuthor(author);
+      setReferences(references);
+    }
     const draft = drafts.current.get(id);
     if (draft) {
-      setAuthor(draft.author || "");
+      restoreMetadata(draft);
       if (draft.source) { setSource(draft.html); setSourceMode(true); }
       else editor.current.innerHTML = draft.html;
       setDirty(true);
       setLoading(false);
     } else {
       getJSON(path).then(result => {
-        if (active) { editor.current.innerHTML = result.html; setAuthor(result.author); }
+        if (active) { editor.current.innerHTML = result.html; restoreMetadata(result); }
       })
         .catch(err => { if (active) setError(err.message); })
         .finally(() => { if (active) setLoading(false); });
@@ -49,8 +76,9 @@ export function LyricsEditor({ id, title, drafts, track, info, onAnalyze, onExpa
     if (range.rangeCount && editor.current.contains(range.anchorNode)) selection.current = range.getRangeAt(0).cloneRange();
   }
 
-  function change(html, raw = false, authorValue = author) {
-    drafts.current.set(id, { html, source: raw, author: authorValue });
+  function change(html, raw = false, metadata = {}) {
+    draftMetadata.current = { ...draftMetadata.current, ...metadata };
+    drafts.current.set(id, { html, source: raw, ...draftMetadata.current });
     setDirty(true);
     setMessage("");
   }
@@ -70,7 +98,7 @@ export function LyricsEditor({ id, title, drafts, track, info, onAnalyze, onExpa
 
   function submit(html, preview) {
     return getJSON(path, { method: "PUT", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(preview ? { html, preview } : { html, author }) });
+      body: JSON.stringify(preview ? { html, preview } : { html, author, references }) });
   }
 
   async function run(task) {
@@ -120,8 +148,18 @@ export function LyricsEditor({ id, title, drafts, track, info, onAnalyze, onExpa
     if (image) { addImage(image); return; }
     const html = event.clipboardData.getData("text/html");
     const plain = event.clipboardData.getData("text/plain");
-    if (html) run(async () => command("insertHTML", (await submit(html, true)).html));
-    else command("insertText", plain);
+    const formatted = formatLyricPaste(plain);
+    const keepRich = html && (!formatted.structured || /<img\b[^>]*\bsrc=["']data:image\//i.test(html));
+    if (keepRich) run(async () => command("insertHTML", (await submit(html, true)).html));
+    else if (formatted.html) command("insertHTML", formatted.html);
+  }
+
+  function applyColor(value) {
+    setColor(value);
+    setColorMenu(false);
+    document.execCommand("styleWithCSS", false, true);
+    try { command("foreColor", value); }
+    finally { document.execCommand("styleWithCSS", false, false); }
   }
 
   function insertSection(section) {
@@ -136,10 +174,12 @@ export function LyricsEditor({ id, title, drafts, track, info, onAnalyze, onExpa
       const original = sourceMode ? source : editor.current.innerHTML;
       const result = await submit(original, false);
       const pending = drafts.current.get(id);
-      if (!editor.current || pending?.html !== original || pending.author !== author) return;
+      if (!editor.current || pending?.html !== original || pending.author !== author || pending.references !== references) return;
       editor.current.innerHTML = result.html;
       selection.current = null;
       setAuthor(result.author);
+      setReferences(result.references);
+      draftMetadata.current = { author: result.author, references: result.references };
       if (sourceMode) setSource(result.html);
       drafts.current.delete(id);
       setDirty(false);
@@ -158,7 +198,7 @@ export function LyricsEditor({ id, title, drafts, track, info, onAnalyze, onExpa
       <label>Author<input aria-label="Lyrics author" maxLength={160} value={author} disabled={loading}
         placeholder={info?.tags?.composer || info?.tags?.artist || "Add author"} onChange={event => {
           setAuthor(event.target.value);
-          change(sourceMode ? source : editor.current.innerHTML, sourceMode, event.target.value);
+          change(sourceMode ? source : editor.current.innerHTML, sourceMode, { author: event.target.value });
         }} /></label>
       <div className="lyrics-tonal">
         <span className="save-tags"><TonalTags info={info} />
@@ -179,6 +219,22 @@ export function LyricsEditor({ id, title, drafts, track, info, onAnalyze, onExpa
         onMouseDown={event => event.preventDefault()} onClick={() => command(action, argument)}><Icon size={16} /></button>)}
       {!sourceMode && <button type="button" className="icon-button" aria-label="Add lyrics image" title="Add image" disabled={loading || busy}
         onMouseDown={event => event.preventDefault()} onClick={() => { remember(); upload.current.click(); }}><ImagePlus size={16} /></button>}
+      {!sourceMode && <div className="lyrics-colors" onKeyDown={event => {
+        if (event.key === "Escape" && colorMenu) { event.stopPropagation(); setColorMenu(false); }
+      }}>
+        <button type="button" className="icon-button lyrics-color-toggle" aria-expanded={colorMenu} aria-label="Text color" title="Text color"
+          disabled={loading || busy} onMouseDown={event => event.preventDefault()} onClick={() => { remember(); setColorMenu(open => !open); }}>
+          <Palette size={16} /><span aria-hidden="true" style={{ backgroundColor: color }} />
+        </button>
+        {colorMenu && <div className="panel lyrics-color-menu" role="group" aria-label="Lyrics text colors">
+          <div className="lyrics-swatches">{textColors.map(([name, value]) => <button type="button" key={value}
+            aria-label={name} aria-pressed={color.toLowerCase() === value} title={name} style={{ backgroundColor: value }}
+            onMouseDown={event => event.preventDefault()} onClick={() => applyColor(value)} />)}</div>
+          <div className="lyrics-custom-color"><label>Custom <input type="color" aria-label="Custom lyrics text color" value={color}
+            onChange={event => setColor(event.target.value)} /></label>
+            <button type="button" className="secondary" onClick={() => applyColor(color)}>Apply</button></div>
+        </div>}
+      </div>}
       <button type="button" className="secondary lyrics-mode" aria-pressed={sourceMode} disabled={loading || busy}
         onClick={switchMode}><Code2 size={15} />{sourceMode ? "Rich text" : "HTML"}</button>
       <input ref={upload} type="file" hidden accept="image/png,image/jpeg,image/gif,image/webp" onChange={event => {
@@ -186,16 +242,31 @@ export function LyricsEditor({ id, title, drafts, track, info, onAnalyze, onExpa
         event.target.value = "";
       }} />
     </div>
-    <div ref={editor} className="lyrics-content" role="textbox" aria-label="Song lyrics" aria-multiline="true"
-      contentEditable={!loading} hidden={sourceMode} spellCheck suppressContentEditableWarning
-      data-placeholder={loading ? "Loading lyrics…" : "Write or paste your lyrics…"}
-      onInput={event => { remember(); change(event.currentTarget.innerHTML); }}
-      onKeyUp={remember} onMouseUp={remember} onPaste={paste} onDrop={event => {
-        event.preventDefault(); remember(); addImage(event.dataTransfer.files[0]);
-      }} />
-    {sourceMode && <textarea aria-label="Lyrics HTML" className="lyrics-content lyrics-source" value={source} onChange={event => {
-      setSource(event.target.value); change(event.target.value, true);
-    }} />}
+    <div className="lyrics-body">
+      <div className="lyrics-writing">
+        <div ref={editor} className="lyrics-content" role="textbox" aria-label="Song lyrics" aria-multiline="true"
+          contentEditable={!loading} hidden={sourceMode} spellCheck suppressContentEditableWarning
+          data-placeholder={loading ? "Loading lyrics…" : "Write or paste your lyrics…"}
+          onInput={event => { remember(); change(event.currentTarget.innerHTML); }} onPointerDown={() => setColorMenu(false)}
+          onKeyUp={remember} onMouseUp={remember} onPaste={paste} onDrop={event => {
+            event.preventDefault(); remember(); addImage(event.dataTransfer.files[0]);
+          }} />
+        {sourceMode && <textarea aria-label="Lyrics HTML" className="lyrics-content lyrics-source" value={source} onChange={event => {
+          setSource(event.target.value); change(event.target.value, true);
+        }} />}
+      </div>
+      <aside className="lyrics-references" aria-label="Lyrics references">
+        <h3><label htmlFor={`lyric-references-${id}`}>References</label></h3>
+        <textarea id={`lyric-references-${id}`} aria-label="Notes and references" maxLength={12000} disabled={loading}
+          value={references} placeholder="Paste notes, links, or ideas for this song…" onChange={event => {
+            setReferences(event.target.value);
+            change(sourceMode ? source : editor.current.innerHTML, sourceMode, { references: event.target.value });
+          }} />
+        {links.length > 0 && <ul aria-label="Reference links">{links.map(url => <li key={url}>
+          <a href={url} target="_blank" rel="noreferrer"><Link2 size={14} /><span>{url}</span></a>
+        </li>)}</ul>}
+      </aside>
+    </div>
     {error && <p className="error" role="alert">{error}</p>}
     <footer><p role="status">{message || (dirty ? "Unsaved changes" : "")}</p>
       <div><button className={onDone ? "secondary" : "primary"} type="button" disabled={loading || busy || !dirty}
