@@ -1,9 +1,9 @@
 import React, { useEffect, useRef, useState } from "react";
-import { AudioLines, Download, ImagePlus, Keyboard, ListMusic, Pause, Play, Repeat, SkipBack, SkipForward, Sparkles, Tag, Volume2, VolumeX, X } from "lucide-react";
+import { AudioLines, Download, History, ImagePlus, Keyboard, ListMusic, Pause, Play, Repeat, SkipBack, SkipForward, Sparkles, Tag, Volume2, VolumeX, X } from "lucide-react";
 import { AlbumDisc } from "./album.jsx";
 import { artworkUrl, playerTime, postMedia, trackTitle, useTrackInfo } from "./media_state.js";
 import { ignoreShortcut } from "./keyboard.js";
-import { AnalyzeButton, LikeButton, TagAutocomplete, TonalTags } from "./music_ui.jsx";
+import { AnalyzeButton, LikeButton, TagAutocomplete, TonalTags, TrackHistory } from "./music_ui.jsx";
 
 const TAGS = [
   ["title", "Title"], ["artist", "Artist"], ["album", "Album"], ["albumArtist", "Album artist"],
@@ -15,7 +15,8 @@ function Cover({ src, label }) {
   return <div className="art-preview">{src ? <img alt={label} src={src} /> : <AudioLines size={28} aria-hidden="true" />}</div>;
 }
 
-export function MusicPlayer({ track, queue, playRequest, request, cover, liveInfo, likes, onLike, onListen, canStepBack, canStepForward, followingQueue,
+export function MusicPlayer({ track, queue, playRequest, request, cover, liveInfo, likes, history, tracks, metadata,
+  onLike, onListen, onHistory, onHistoryPlay, canStepBack, canStepForward, followingQueue,
   onStep, onQueuePlay, onQueueRemove, onTags, onAlbumDesk, onShortcuts }) {
   const player = useRef(null);
   const handled = useRef(0);
@@ -24,6 +25,8 @@ export function MusicPlayer({ track, queue, playRequest, request, cover, liveInf
   const [volume, setVolume] = useState(1);
   const [muted, setMuted] = useState(false);
   const [transport, setTransport] = useState(null);
+  const [activity, setActivity] = useState("history");
+  const activityMenu = useRef(null);
   const { info: originalInfo } = useTrackInfo(track, request);
   const info = liveInfo || originalInfo;
   const recorded = useRef("");
@@ -37,10 +40,9 @@ export function MusicPlayer({ track, queue, playRequest, request, cover, liveInf
 
   function sync(event) {
     const audio = event.currentTarget;
-    const threshold = Math.min(5, (audio.duration || 12) / 2);
-    if (!audio.paused && audio.currentTime >= threshold && recorded.current !== track.id) {
+    if (!audio.paused && !audio.ended && (event.type === "playing" || audio.currentTime > 0) && recorded.current !== track.id) {
       recorded.current = track.id;
-      onListen(track);
+      onListen(track, title);
     }
     setTransport({ id: track.id, length: Number.isFinite(audio.duration) ? audio.duration : 0,
       time: audio.currentTime, playing: !audio.paused && !audio.ended });
@@ -63,6 +65,7 @@ export function MusicPlayer({ track, queue, playRequest, request, cover, liveInf
     recorded.current = "";
     if (playRequest === handled.current || !player.current) return;
     handled.current = playRequest;
+    player.current.currentTime = 0;
     start();
   }, [track?.id, playRequest]);
 
@@ -97,12 +100,15 @@ export function MusicPlayer({ track, queue, playRequest, request, cover, liveInf
   }, [onStep]);
 
   return <section className="music-player playback-dock" aria-label="Music player">
-    <button className="dock-album" onClick={() => onAlbumDesk(track)} disabled={!track} aria-label={`Open album desk for ${title}`}>
-      <span className="dock-cover"><AlbumDisc src={art} playing={running} /></span>
-      <span className="dock-title"><strong title={title}>{title}</strong><small>{track ? [info?.tags.artist, info?.tags.album, track.projectDate].filter(Boolean).join(" · ") || "Album desk" : "Choose a listening copy"}</small></span>
-    </button>
+    <div className="dock-now-playing">
+      <button className="dock-album" onClick={() => onAlbumDesk(track)} disabled={!track} aria-label={`Open album desk for ${title}`}>
+        <span className="dock-cover"><AlbumDisc src={art} playing={running} /></span>
+        <span className="dock-title"><strong title={title}>{title}</strong><small>{track ? [info?.tags.artist, info?.tags.album, track.projectDate].filter(Boolean).join(" · ") || "Album desk" : "Choose a listening copy"}</small></span>
+      </button>
+      <LikeButton audio={track} likes={likes} onLike={onLike} compact />
+    </div>
     {track && <audio key={track.id} ref={player} src={`/api/audio/${track.id}`} preload="metadata" loop={repeat}
-      onTimeUpdate={sync} onLoadedMetadata={sync} onDurationChange={sync} onPlay={sync} onPause={sync}
+      onTimeUpdate={sync} onLoadedMetadata={sync} onDurationChange={sync} onPlaying={sync} onPlay={sync} onPause={sync}
       onEnded={event => { sync(event); onStep(1, false); }} onError={() => setProblem("This MP3 couldn’t be played.")} />}
     <div className="dock-transport">
       <div className="dock-buttons">
@@ -129,12 +135,18 @@ export function MusicPlayer({ track, queue, playRequest, request, cover, liveInf
         <input type="range" min={0} max={1} step={0.01} value={muted ? 0 : volume} aria-label="Volume" aria-valuetext={`${Math.round((muted ? 0 : volume) * 100)}%`}
           disabled={!track} onChange={event => { setVolume(Number(event.target.value)); setMuted(false); }} /></div>
       <button className="icon-button dock-tags" disabled={!track} onClick={() => onTags(track)} title="Tag this MP3" aria-label="Tag this MP3"><Tag size={17} /></button>
-      <LikeButton audio={track} likes={likes} onLike={onLike} compact />
       <button className="icon-button dock-shortcuts" onClick={onShortcuts} title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts"><Keyboard size={18} /></button>
-      <details className="dock-queue"><summary title="Listening queue" aria-label={`Queue, ${queue.length} ${queue.length === 1 ? "track" : "tracks"}`}>
+      <details className="dock-queue" ref={activityMenu}><summary title="Listening history and queue" aria-label={`Listening history and queue, ${queue.length} queued`}>
         <ListMusic size={19} /><span>{queue.length}</span></summary>
-        <div className="panel queue queue-popover"><h2>Listening queue</h2>
-          {queue.length ? <ol>{queue.map(item => <li key={item.id}>
+        <div className="panel queue queue-popover">
+          <div className="activity-tabs" role="group" aria-label="Playback activity">
+            <button type="button" aria-pressed={activity === "history"} onClick={() => setActivity("history")}><History size={15} />History</button>
+            <button type="button" aria-pressed={activity === "queue"} onClick={() => setActivity("queue")}><ListMusic size={15} />Queue <small>{queue.length}</small></button>
+          </div>
+          {activity === "history" ? <>
+            <TrackHistory compact events={history.slice(0, 12)} tracks={tracks} meta={metadata} onPlay={onHistoryPlay} />
+            <button className="text-button activity-all" onClick={() => { activityMenu.current.open = false; onHistory(); }}>View full history</button>
+          </> : queue.length ? <ol aria-label="Listening queue">{queue.map(item => <li key={item.id}>
             <button className="queue-track" onClick={() => onQueuePlay(item)}>{item.name}</button>
             <button className="icon-button" aria-label={`Remove ${item.name} from queue`} onClick={() => onQueueRemove(item.id)}><X size={14} /></button>
           </li>)}</ol> : <p>Add a listening copy from a project to build your queue.</p>}

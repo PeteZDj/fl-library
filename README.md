@@ -32,7 +32,10 @@ The demo uses fictional project names and synthetic audio. It has its own catalo
 ## Browse and listen
 
 - Sort and filter the List or Gallery, inspect exact copies and likely related versions, and browse the three-month beat calendar. Day-number names such as `2026 026` resolve to a calendar date.
-- Play a matched song by double-clicking it or pressing Enter. The bottom player follows the current results order. Use the heart for liked songs, create playlists in the sidebar, and drag a playable title onto a playlist. The project inspector also has an **Add to playlist** menu. Listening history records playback after a short listening threshold.
+- Play a matched song by double-clicking it or pressing Enter. The bottom player follows the current results order and puts the like heart next to the cover. The player’s **History** tab shows recent plays and the **Queue** tab shows what’s lined up. The sidebar opens the full history.
+- Drag a playable title onto a sidebar playlist. If the sidebar has no playlists, drop the title on **Drop to create a playlist**, then give it a name. The dropped song becomes the first track. The project inspector also has an **Add to playlist** menu.
+- Click **+** beside a project’s tags to pick from tags and genres already in the library or create a new one. Click **Done** to save. Project search includes custom tags.
+- Open **Lyrics** in the right panel to write, paste, or edit lyrics. Insert sections such as Verse, Chorus, and Bridge, format text, add images, and edit the author. The panel shows available tempo and key information and offers a full-screen editor with **Save lyrics** and **Done**. Lyrics are attached to the selected project save.
 - Open **MP3 tags** for clickable suggestions drawn from the library and common values. Saving creates a managed MP3 version and makes it the active song. Changes appear in the player and in the row’s title, artist, and album fields. The inventoried source and prior tagged copies stay available.
 - Use **Scan BPM and key** on a matched MP3. The app estimates tempo and musical key from up to the first 90 seconds, then shows musical, Camelot, and Open Key notation. Embedded tags take precedence over estimates. For example, `C# Minor` is `12A` and `5m`. [Camelot reference](https://mixedinkey.com/camelot-wheel-/) · [Open Key reference](https://docs.native-instruments.com/ni-tech-manuals/traktor-pro-manual/en/global-concepts)
 - Open **Album desk** for 14 cover templates, custom palettes, and optional local AI. Cover drafts can be embedded when saving tags. The player’s keyboard button lists seek, track, and navigation shortcuts.
@@ -49,11 +52,14 @@ Use **Render MP3** to send an arranged project to an installed FL Studio version
 |---|---|
 | Excel inventory | **Inventory workbook** in the sidebar, or `Data/FL Studio inventory.xlsx` |
 | Scanned projects and folder index | `Data/catalog.json` and `Data/locations.json` |
-| Project notes and group assignments | `Data/library-notes.json` |
-| Likes, playlists, listening history, and active track versions | `Data/music-library.json` |
+| Library database and backup | `Data/fl-library.sqlite3` or **Back up database** in the sidebar |
 | Managed MP3s, cover drafts, and FL Studio renders | `Data/Tagged MP3s`, `Data/Artwork Drafts`, and `Data/Renders` |
 
 Use `--data-dir` to choose a different data directory. The server binds to loopback. This repository contains the app, demo generator, and demo screenshots. Personal catalogs, projects, audio files, and listening history are saved on the computer running the app.
+
+The first run copies settings from any existing `library-notes.json` and `music-library.json` into SQLite. The database stores the project and location index, notes, tags, lyrics with embedded images, likes, playlists, listening history, and references to managed audio. Back up media files and cover drafts separately.
+
+To open a backup without replacing the current library, place the downloaded `fl-library.sqlite3` in an empty directory and launch `serve.py --data-dir <directory> --port 17486 --open`. The restored catalog uses its recorded paths, so connect the original drives and restore any managed media folders you want to use.
 
 ## In-app screenshots
 

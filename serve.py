@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 from hashlib import sha256
@@ -18,6 +19,8 @@ import webbrowser
 import media_tools as media
 from audio_analysis import analyze, parse_key
 from music_library import MusicLibrary
+from library_database import LibraryDatabase
+from lyrics_html import clean_lyrics, MAX_DOCUMENT_BYTES
 from onboarding import Scanner, available_roots
 from render_jobs import RenderJobs
 
@@ -28,7 +31,6 @@ PORTABLE = (LIBRARY / "Catalog" / "catalog.json").is_file()
 DATA = LIBRARY / "Catalog" if PORTABLE else HERE if (HERE / "catalog.json").is_file() else HERE / "Data"
 CATALOG = DATA / "catalog.json"
 LOCATIONS = DATA / "locations.json"
-NOTES_FILE = DATA / "library-notes.json"
 READ_LOCK = Lock()
 STAGES = {"Sketch", "In progress", "Ready to mix", "Ready to release", "Released", "On hold"}
 TEXT_LIMITS = {"displayName": 160, "song": 160, "release": 160, "note": 2400}
@@ -71,29 +73,47 @@ def validate_notes(value):
     result.update(kind=value.get("kind", "Project"), stage=value.get("stage", ""),
                   favorite=value.get("favorite", False), loopStatus=value.get("loopStatus", ""))
     result["updatedAt"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    if "tags" in value:
+        result["tags"] = validate_project_tags(value["tags"])
     return result
+
+
+def validate_project_tags(values):
+    if not isinstance(values, list) or len(values) > 30 or any(not isinstance(tag, str) or len(tag) > 48 for tag in values):
+        raise ValueError("Use up to 30 tags, with up to 48 characters each.")
+    tags = {}
+    for value in values:
+        tag = " ".join(value.split())
+        if tag:
+            tags.setdefault(tag.casefold(), tag)
+    return list(tags.values())
 
 
 class LibraryServer(ThreadingHTTPServer):
     daemon_threads = True
 
     def __init__(self, address):
-        self.music = MusicLibrary(DATA)
+        self.database = LibraryDatabase(DATA)
+        self.music = MusicLibrary(DATA, self.database)
         self.renderer = RenderJobs(DATA)
         self.scanner = Scanner(DATA, DATA.parent)
         self.reload_inventory()
-        self.notes = json.loads(NOTES_FILE.read_text(encoding="utf-8")) if NOTES_FILE.is_file() else {}
+        self.notes = self.database.read("notes", {})
         super().__init__(address, Handler)
 
-    def reload_inventory(self):
-        self.catalog_bytes = CATALOG.read_bytes()
-        catalog = json.loads(self.catalog_bytes)
+    def reload_inventory(self, from_scan=False):
+        catalog = None if from_scan else self.database.read("catalog")
+        if catalog is None:
+            catalog = json.loads(CATALOG.read_bytes())
+            locations = json.loads(LOCATIONS.read_bytes()) if LOCATIONS.is_file() else {}
+            self.database.write(catalog=catalog, locations=locations)
+        else:
+            locations = self.database.read("locations", {})
         if PORTABLE and not catalog.get("onboarding") and (DATA / "archive-verification.csv").is_file():
             catalog["archiveVerified"] = True
-            self.catalog_bytes = json.dumps(catalog, ensure_ascii=False).encode("utf-8")
+        self.catalog_bytes = json.dumps(catalog, ensure_ascii=False).encode("utf-8")
         self.projects = {row["id"]: row for row in catalog["projects"]}
-        self.locations_bytes = LOCATIONS.read_bytes() if LOCATIONS.is_file() else b"{}"
-        locations = json.loads(self.locations_bytes)
+        self.locations_bytes = json.dumps(locations, ensure_ascii=False).encode("utf-8")
         self.ids = {row["id"] for row in catalog["projects"]}
         self.audio = {}
         self.sample_tracks = {}
@@ -184,6 +204,26 @@ class Handler(SimpleHTTPRequestHandler):
             self.write_json(self.server.catalog_bytes)
         elif route == "/api/locations":
             self.write_json(self.server.locations_bytes)
+        elif route == "/api/database-backup":
+            try:
+                body = self.server.database.backup()
+            except (OSError, sqlite3.Error):
+                self.write_json({"error": "The database backup could not be created."}, 500)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/vnd.sqlite3")
+            self.send_header("Content-Disposition", 'attachment; filename="fl-library.sqlite3"')
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
+        elif route.startswith("/api/lyrics/"):
+            project_id = route.removeprefix("/api/lyrics/")
+            if project_id not in self.server.ids:
+                self.send_error(404)
+            else:
+                self.write_json(self.server.database.lyrics(project_id))
         elif route == "/api/scan":
             self.write_json(self.server.scanner.status)
         elif route == "/api/scan-roots":
@@ -335,7 +375,8 @@ class Handler(SimpleHTTPRequestHandler):
                 if self.path == "/api/music":
                     self.write_json(self.server.music.edit(body, lambda key: self.audio_path(key) is not None))
                 elif self.path == "/api/scan":
-                    self.write_json(self.server.scanner.start(body.get("roots", []), body.get("archives") is True, self.server.reload_inventory), 202)
+                    self.write_json(self.server.scanner.start(body.get("roots", []), body.get("archives") is True,
+                                                             lambda: self.server.reload_inventory(from_scan=True)), 202)
                 else:
                     project = self.server.projects.get(body.get("id", ""))
                     if not project:
@@ -343,7 +384,7 @@ class Handler(SimpleHTTPRequestHandler):
                     if PORTABLE and not Path(project["source"]).is_file():
                         project = {**project, "source": str(LIBRARY / project["relative"])}
                     self.write_json(self.server.renderer.start(project, self.server.music), 202)
-            except (ValueError, OSError, TypeError) as error:
+            except (ValueError, OSError, TypeError, sqlite3.Error) as error:
                 self.write_json({"error": str(error)}, 400)
             return
         if not self.path.startswith("/api/media/") or self.headers.get_content_type() != "application/json":
@@ -431,7 +472,13 @@ class Handler(SimpleHTTPRequestHandler):
         if not self.is_local() or not self.local_origin():
             self.send_error(403)
             return
-        if self.path != "/api/notes" or self.headers.get_content_type() != "application/json":
+        if self.headers.get_content_type() != "application/json":
+            self.send_error(404)
+            return
+        if self.path.startswith("/api/lyrics/"):
+            self.write_lyrics(self.path.removeprefix("/api/lyrics/"))
+            return
+        if self.path != "/api/notes":
             self.send_error(404)
             return
         try:
@@ -439,30 +486,59 @@ class Handler(SimpleHTTPRequestHandler):
             if not 0 < size <= 1024 * 1024:
                 raise ValueError("The update is empty or too large")
             payload = json.loads(self.rfile.read(size))
-            if not isinstance(payload, dict) or not payload or len(payload) > 2301:
+            if not isinstance(payload, dict) or not payload:
                 raise ValueError("No valid projects were selected")
             if not payload.keys() <= self.server.ids:
                 raise ValueError("A project is missing from this catalog")
-            changes = {key: validate_notes(value) for key, value in payload.items()}
             with READ_LOCK:
+                changes = {}
+                for key, value in payload.items():
+                    current = self.server.notes.get(key, {})
+                    if isinstance(value, dict) and value.keys() == {"tags"}:
+                        changes[key] = {**current, "tags": validate_project_tags(value["tags"])}
+                    else:
+                        changes[key] = {**current, **validate_notes(value)}
                 updated = {**self.server.notes, **changes}
-                atomic_write(NOTES_FILE, updated)
+                self.server.database.write(notes=updated)
                 self.server.notes = updated
             self.write_json(changes)
         except (ValueError, UnicodeError) as error:
             self.write_json({"error": str(error)}, 400)
-        except OSError:
+        except (OSError, sqlite3.Error):
             self.write_json({"error": "The library notes could not be saved."}, 500)
 
+    def write_lyrics(self, project_id):
+        if project_id not in self.server.ids:
+            self.send_error(404)
+            return
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+            if not 0 < size <= MAX_DOCUMENT_BYTES + 1024:
+                raise ValueError("Keep each lyrics document under 8 MB.")
+            payload = json.loads(self.rfile.read(size))
+            if not isinstance(payload, dict):
+                raise ValueError("Enter a lyrics document.")
+            html = clean_lyrics(payload.get("html"))
+            preview = payload.get("preview") is True
+            author = payload["author"] if "author" in payload else "" if preview else self.server.database.lyrics(project_id)["author"]
+            if not isinstance(author, str) or len(author) > 160:
+                raise ValueError("Use up to 160 characters for the author.")
+            author = author.strip()
+            if not preview:
+                self.server.database.save_lyrics(project_id, html, author)
+            self.write_json({"html": html, "author": author})
+        except (ValueError, UnicodeError) as error:
+            self.write_json({"error": str(error)}, 400)
+        except (OSError, sqlite3.Error):
+            self.write_json({"error": "The lyrics could not be saved."}, 500)
+
     def stream_audio(self, audio_id):
-        paths = self.server.audio.get(audio_id, ())
-        for path in paths:
-            try:
-                stream = path.open("rb")
-                break
-            except OSError:
-                continue
-        else:
+        try:
+            path = self.audio_path(audio_id)
+            if path is None:
+                raise FileNotFoundError
+            stream = path.open("rb")
+        except OSError:
             self.send_error(404, "MP3 unavailable")
             return
         with stream:
@@ -508,7 +584,7 @@ class Handler(SimpleHTTPRequestHandler):
 
 
 def main():
-    global DATA, CATALOG, LOCATIONS, NOTES_FILE, PORTABLE
+    global DATA, CATALOG, LOCATIONS, PORTABLE
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=17485)
     parser.add_argument("--open", action="store_true", help="Open the browser after launch")
@@ -518,7 +594,6 @@ def main():
         DATA = args.data_dir.resolve()
         CATALOG = DATA / "catalog.json"
         LOCATIONS = DATA / "locations.json"
-        NOTES_FILE = DATA / "library-notes.json"
         PORTABLE = False
     DATA.mkdir(parents=True, exist_ok=True)
     if not CATALOG.is_file():

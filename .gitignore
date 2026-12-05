@@ -12,6 +12,8 @@ __pycache__/
 *.flp
 *.xlsx
 *.csv
+*.sqlite3
+*.sqlite3-*
 /catalog.json
 /locations.json
 /music-library.json

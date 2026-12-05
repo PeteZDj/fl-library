@@ -1,39 +1,29 @@
 """Persist managed listening copies, play history and playlists on the local disk."""
 
 from datetime import datetime, timezone
-from pathlib import Path
-import json
-import os
-import tempfile
 from threading import RLock
 from uuid import uuid4
 
 import media_tools as media
+from library_database import LibraryDatabase
 
 
 class MusicLibrary:
-    def __init__(self, directory):
+    def __init__(self, directory, database=None):
         self.directory = directory
-        self.filename = directory / "music-library.json"
+        self.database = database or LibraryDatabase(directory)
         self.lock = RLock()
         self.cache = {}
 
     def read(self):
         with self.lock:
             defaults = {"likes": [], "history": [], "playlists": [], "tracks": {}, "renders": {}}
-            if self.filename.is_file():
-                defaults.update(json.loads(self.filename.read_bytes()))
+            defaults.update(self.database.read("music", {}))
             return defaults
 
     def write(self, state):
         with self.lock:
-            with tempfile.NamedTemporaryFile(dir=self.directory, delete=False) as stream:
-                temporary = Path(stream.name)
-            try:
-                temporary.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
-                os.replace(temporary, self.filename)
-            finally:
-                temporary.unlink(missing_ok=True)
+            self.database.write(music=state)
 
     def metadata(self, audio_id, path, saved):
         if not path:
@@ -70,7 +60,10 @@ class MusicLibrary:
                     raise ValueError("Enter a playlist name.")
                 if any(playlist["name"].casefold() == name.casefold() for playlist in state["playlists"]):
                     raise ValueError("A playlist already uses that name.")
-                state["playlists"].append({"id": uuid4().hex[:16], "name": name, "tracks": []})
+                first = body.get("id")
+                if first is not None and (not isinstance(first, str) or not valid_track(first)):
+                    raise ValueError("The dropped track is unavailable.")
+                state["playlists"].append({"id": uuid4().hex[:16], "name": name, "tracks": [first] if first else []})
             elif task in {"rename", "remove-playlist"}:
                 playlist = next((row for row in state["playlists"] if row["id"] == body.get("playlist")), None)
                 if playlist is None:
@@ -94,8 +87,8 @@ class MusicLibrary:
                     elif body.get("value") is False and audio_id in state["likes"]:
                         state["likes"].remove(audio_id)
                 elif task == "listen":
-                    state["history"] = [{"id": audio_id, "played": datetime.now(timezone.utc).isoformat(timespec="seconds")},
-                                        *state["history"][:999]]
+                    label = str(body.get("label") or "")[:200]
+                    state["history"].insert(0, {"id": audio_id, "label": label, "played": datetime.now(timezone.utc).isoformat()})
                 elif task in {"add", "remove"}:
                     playlist = next((row for row in state["playlists"] if row["id"] == body.get("playlist")), None)
                     if playlist is None:

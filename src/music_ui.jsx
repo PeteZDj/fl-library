@@ -37,29 +37,41 @@ export function LikeButton({ audio, likes, onLike, compact = false }) {
 
 export function PlaylistNav({ music, view, playlistId, onView, onPlaylist, onCreate, onAdd }) {
   const [over, setOver] = useState("");
+  function accept(event, target) {
+    if (!event.dataTransfer.types.includes(trackDragType)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+    setOver(target);
+  }
+  function receive(event, callback) {
+    if (!event.dataTransfer.types.includes(trackDragType)) return;
+    event.preventDefault();
+    setOver("");
+    const id = event.dataTransfer.getData(trackDragType);
+    if (id) callback(id);
+  }
   return <section className="playlist-nav" aria-label="Listening library">
     <button className={`nav-button${view === "liked" ? " selected" : ""}`} onClick={() => onView("liked")}><Heart size={17} /><span>Liked songs</span><small>{music.likes.length}</small></button>
     <button className={`nav-button${view === "history" ? " selected" : ""}`} onClick={() => onView("history")}><History size={17} /><span>Listening history</span></button>
-    <div className="playlist-nav-head"><span>Playlists</span><button className="icon-button" title="New playlist" aria-label="New playlist" onClick={onCreate}><Plus size={16} /></button></div>
+    <div className="playlist-nav-head"><span>Playlists</span><button className="icon-button" title="New playlist" aria-label="New playlist" onClick={() => onCreate()}><Plus size={16} /></button></div>
+    {!music.playlists.length && <button type="button" className={`playlist-empty-drop${over === "new" ? " drag-over" : ""}`}
+      onClick={() => onCreate()} onDragOver={event => accept(event, "new")} onDragLeave={() => setOver("")}
+      onDrop={event => receive(event, onCreate)}><Plus size={14} />Drop to create a playlist</button>}
     {music.playlists.map(list => <button key={list.id} className={`nav-button playlist-target${view === "playlist" && playlistId === list.id ? " selected" : ""}${over === list.id ? " drag-over" : ""}`}
-      onClick={() => onPlaylist(list.id)} onDragOver={event => {
-        if (!event.dataTransfer.types.includes(trackDragType)) return;
-        event.preventDefault(); event.dataTransfer.dropEffect = "copy"; setOver(list.id);
-      }} onDragLeave={() => setOver("")} onDrop={event => {
-        event.preventDefault(); setOver(""); const id = event.dataTransfer.getData(trackDragType);
-        if (id) onAdd(list.id, id);
-      }}><ListMusic size={17} /><span>{list.name}</span><small>{list.tracks.length}</small></button>)}
+      onClick={() => onPlaylist(list.id)} onDragOver={event => accept(event, list.id)}
+      onDragLeave={() => setOver("")} onDrop={event => receive(event, id => onAdd(list.id, id))}>
+      <ListMusic size={17} /><span>{list.name}</span><small>{list.tracks.length}</small></button>)}
   </section>;
 }
 
-export function TrackHistory({ events, tracks, meta, onPlay }) {
+export function TrackHistory({ events, tracks, meta, onPlay, compact = false }) {
   const times = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
-  return <section className="panel history-view" aria-label="Listening history">
+  return <section className={`${compact ? "history-compact" : "panel"} history-view`} aria-label="Listening history">
     {events.length ? events.map((event, index) => {
-      const track = tracks.get(event.id);
+      const track = tracks.get(event.id) || (event.label ? { id: event.id, name: event.label, projectName: event.label } : null);
       const info = meta[event.id];
       return <div className="history-row" key={`${event.played}-${event.id}-${index}`}>
-        <div><strong>{info?.tags?.title || track?.projectName || "Previously heard track"}</strong><TrackSummary info={info} /></div>
+        <div><strong>{info?.tags?.title || event.label || track?.projectName || "Previously heard track"}</strong><TrackSummary info={info} /></div>
         <time dateTime={event.played}>{times.format(new Date(event.played))}</time>
         {track && <button className="icon-button" title="Replay" aria-label="Replay track" onClick={() => onPlay(track)}><Play size={17} /></button>}
       </div>;
