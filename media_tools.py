@@ -87,6 +87,10 @@ def describe(tags):
     return result
 
 
+def embedded_lyrics(tags):
+    return next((str(item.text).strip() for item in tags.getall("USLT") if str(item.text).strip()), "")
+
+
 def read_tags(path):
     require_dependencies()
     try:

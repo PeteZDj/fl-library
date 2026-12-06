@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { Bold, Code2, Heading2, ImagePlus, Italic, Link2, List, ListOrdered, Maximize2, Palette, Quote, Underline } from "lucide-react";
 import { getJSON } from "./api.js";
 import { AnalyzeButton, TonalTags } from "./music_ui.jsx";
-import { formatLyricPaste } from "./lyrics_paste.js";
+import { formatLyricPaste, looksLikeLyricsHtml, normalizeLyricMarkup } from "./lyrics_paste.js";
 
 const formats = [
   ["Bold", Bold, "bold"], ["Italic", Italic, "italic"], ["Underline", Underline, "underline"],
@@ -26,10 +26,11 @@ function referenceUrls(text) {
   return [...urls];
 }
 
-export function LyricsEditor({ id, title, drafts, track, info, onAnalyze, onExpand, onDone }) {
+export function LyricsEditor({ id, title, drafts, track, info, onAnalyze, onExpand, onDone, onSaved }) {
   const editor = useRef(null);
   const upload = useRef(null);
   const selection = useRef(null);
+  const pasteHistory = useRef(null);
   const draftMetadata = useRef({ author: "", references: "" });
   const [sourceMode, setSourceMode] = useState(false);
   const [source, setSource] = useState("");
@@ -63,7 +64,12 @@ export function LyricsEditor({ id, title, drafts, track, info, onAnalyze, onExpa
       setLoading(false);
     } else {
       getJSON(path).then(result => {
-        if (active) { editor.current.innerHTML = result.html; restoreMetadata(result); }
+        if (active) {
+          const fixed = normalizeLyricMarkup(result.html);
+          restoreMetadata(result);
+          editor.current.innerHTML = fixed;
+          if (fixed !== result.html) change(fixed);
+        }
       })
         .catch(err => { if (active) setError(err.message); })
         .finally(() => { if (active) setLoading(false); });
@@ -96,6 +102,62 @@ export function LyricsEditor({ id, title, drafts, track, info, onAnalyze, onExpa
     change(editor.current.innerHTML);
   }
 
+  function insertMarkup(html) {
+    if (!html) return;
+    if (!/<h[1-3]\b/i.test(html)) { command("insertHTML", html); return; }
+    const target = editor.current;
+    if (!target) return;
+    target.focus();
+    const activeRange = selection.current;
+    const prefix = document.createRange();
+    const suffix = document.createRange();
+    prefix.selectNodeContents(target);
+    suffix.selectNodeContents(target);
+    if (activeRange && target.contains(activeRange.commonAncestorContainer)) {
+      prefix.setEnd(activeRange.startContainer, activeRange.startOffset);
+      suffix.setStart(activeRange.endContainer, activeRange.endOffset);
+    } else {
+      suffix.collapse(false);
+    }
+    const before = target.innerHTML;
+    const leading = prefix.cloneContents();
+    const trailing = suffix.cloneContents();
+    const block = document.createElement("template");
+    block.innerHTML = html;
+    const last = block.content.lastChild;
+    const meaningful = fragment => fragment.textContent.trim() || fragment.querySelector("img,hr");
+    target.replaceChildren(
+      ...(meaningful(leading) ? [leading] : []),
+      block.content,
+      ...(meaningful(trailing) ? [trailing] : [])
+    );
+    const cursor = window.getSelection();
+    const end = document.createRange();
+    end.setStartAfter(last);
+    end.collapse(true);
+    cursor.removeAllRanges();
+    cursor.addRange(end);
+    remember();
+    const after = target.innerHTML;
+    pasteHistory.current = { before, after };
+    change(after);
+  }
+
+  function replayPaste(event) {
+    const history = pasteHistory.current;
+    if (!history || !(event.ctrlKey || event.metaKey) || event.altKey) return;
+    const key = event.key.toLowerCase();
+    const undo = key === "z" && !event.shiftKey;
+    const redo = key === "y" || key === "z" && event.shiftKey;
+    const current = editor.current.innerHTML;
+    if (!(undo && current === history.after || redo && current === history.before)) return;
+    event.preventDefault();
+    const html = undo ? history.before : history.after;
+    editor.current.innerHTML = html;
+    selection.current = null;
+    change(html);
+  }
+
   function submit(html, preview) {
     return getJSON(path, { method: "PUT", headers: { "Content-Type": "application/json" },
       body: JSON.stringify(preview ? { html, preview } : { html, author, references }) });
@@ -116,7 +178,7 @@ export function LyricsEditor({ id, title, drafts, track, info, onAnalyze, onExpa
       return;
     }
     run(async () => {
-      const { html } = await submit(source, true);
+      const html = await parseInput(source);
       editor.current.innerHTML = html;
       selection.current = null;
       setSourceMode(false);
@@ -141,17 +203,37 @@ export function LyricsEditor({ id, title, drafts, track, info, onAnalyze, onExpa
     });
   }
 
-  function paste(event) {
+  async function parseInput(input, rich = "") {
+    if (looksLikeLyricsHtml(input)) return normalizeLyricMarkup((await submit(input, true)).html);
+    const plain = formatLyricPaste(input);
+    if (!rich) return plain.html;
+    const html = normalizeLyricMarkup((await submit(rich, true)).html);
+    return plain.structured && !/<h[1-3]\b/i.test(html) ? plain.html : html || plain.html;
+  }
+
+  function paste(event, asSource = false) {
     event.preventDefault();
-    remember();
     const image = [...event.clipboardData.files].find(file => imageType.test(file.type));
-    if (image) { addImage(image); return; }
+    if (image && !asSource) { remember(); addImage(image); return; }
     const html = event.clipboardData.getData("text/html");
     const plain = event.clipboardData.getData("text/plain");
-    const formatted = formatLyricPaste(plain);
-    const keepRich = html && (!formatted.structured || /<img\b[^>]*\bsrc=["']data:image\//i.test(html));
-    if (keepRich) run(async () => command("insertHTML", (await submit(html, true)).html));
-    else if (formatted.html) command("insertHTML", formatted.html);
+    if (asSource) {
+      const field = event.currentTarget;
+      const start = field.selectionStart;
+      const end = field.selectionEnd;
+      run(async () => {
+        const parsed = await parseInput(plain, html);
+        if (!editor.current || !parsed) return;
+        const next = source.slice(0, start) + parsed + source.slice(end);
+        setSource(next);
+        change(next, true);
+        requestAnimationFrame(() => field.setSelectionRange(start + parsed.length, start + parsed.length));
+      });
+      return;
+    }
+    remember();
+    if (html || looksLikeLyricsHtml(plain)) run(async () => insertMarkup(await parseInput(plain, html)));
+    else insertMarkup(formatLyricPaste(plain).html);
   }
 
   function applyColor(value) {
@@ -172,7 +254,7 @@ export function LyricsEditor({ id, title, drafts, track, info, onAnalyze, onExpa
     if (!dirty) { if (close) onDone(); return; }
     run(async () => {
       const original = sourceMode ? source : editor.current.innerHTML;
-      const result = await submit(original, false);
+      const result = await submit(sourceMode ? await parseInput(original) : original, false);
       const pending = drafts.current.get(id);
       if (!editor.current || pending?.html !== original || pending.author !== author || pending.references !== references) return;
       editor.current.innerHTML = result.html;
@@ -184,7 +266,23 @@ export function LyricsEditor({ id, title, drafts, track, info, onAnalyze, onExpa
       drafts.current.delete(id);
       setDirty(false);
       setMessage("Lyrics saved");
+      onSaved?.(id, Boolean(result.html));
       if (close) onDone();
+    });
+  }
+
+  function importEmbedded() {
+    run(async () => {
+      const { text } = await getJSON(`/api/embedded-lyrics/${track.id}`);
+      if (!text) throw new Error("No embedded lyrics were found in this MP3.");
+      const html = formatLyricPaste(text).html;
+      if (sourceMode) {
+        const next = source + html;
+        setSource(next);
+        change(next, true);
+      } else {
+        insertMarkup(html);
+      }
     });
   }
 
@@ -235,6 +333,8 @@ export function LyricsEditor({ id, title, drafts, track, info, onAnalyze, onExpa
             <button type="button" className="secondary" onClick={() => applyColor(color)}>Apply</button></div>
         </div>}
       </div>}
+      {info?.hasLyrics && <button type="button" className="secondary" disabled={loading || busy} onMouseDown={event => event.preventDefault()}
+        onClick={importEmbedded}>Insert MP3 lyrics</button>}
       <button type="button" className="secondary lyrics-mode" aria-pressed={sourceMode} disabled={loading || busy}
         onClick={switchMode}><Code2 size={15} />{sourceMode ? "Rich text" : "HTML"}</button>
       <input ref={upload} type="file" hidden accept="image/png,image/jpeg,image/gif,image/webp" onChange={event => {
@@ -248,10 +348,11 @@ export function LyricsEditor({ id, title, drafts, track, info, onAnalyze, onExpa
           contentEditable={!loading} hidden={sourceMode} spellCheck suppressContentEditableWarning
           data-placeholder={loading ? "Loading lyrics…" : "Write or paste your lyrics…"}
           onInput={event => { remember(); change(event.currentTarget.innerHTML); }} onPointerDown={() => setColorMenu(false)}
-          onKeyUp={remember} onMouseUp={remember} onPaste={paste} onDrop={event => {
+          onKeyDown={replayPaste} onKeyUp={remember} onMouseUp={remember} onPaste={paste} onDrop={event => {
             event.preventDefault(); remember(); addImage(event.dataTransfer.files[0]);
           }} />
-        {sourceMode && <textarea aria-label="Lyrics HTML" className="lyrics-content lyrics-source" value={source} onChange={event => {
+        {sourceMode && <textarea aria-label="Lyrics HTML" className="lyrics-content lyrics-source" value={source} readOnly={busy}
+          onPaste={event => paste(event, true)} onChange={event => {
           setSource(event.target.value); change(event.target.value, true);
         }} />}
       </div>

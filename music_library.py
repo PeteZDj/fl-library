@@ -34,7 +34,8 @@ class MusicLibrary:
             entry = self.cache.get(audio_id)
             if not entry or entry["revision"] != revision:
                 tags = media.read_tags(path)
-                entry = {"tags": media.describe(tags), "cover": bool(media.front_cover(tags)), "revision": revision}
+                entry = {"tags": media.describe(tags), "cover": bool(media.front_cover(tags)),
+                         "hasLyrics": bool(media.embedded_lyrics(tags)), "revision": revision}
                 self.cache[audio_id] = entry
             return {**entry, **saved}
 

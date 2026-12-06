@@ -218,6 +218,16 @@ class Handler(SimpleHTTPRequestHandler):
             self.end_headers()
             if self.command != "HEAD":
                 self.wfile.write(body)
+        elif route == "/api/lyrics-index":
+            self.write_json([key for key in self.server.database.lyric_projects() if key in self.server.ids])
+        elif route.startswith("/api/embedded-lyrics/"):
+            audio_id = route.removeprefix("/api/embedded-lyrics/")
+            try:
+                path = self.audio_path(audio_id)
+                lyrics = media.embedded_lyrics(media.read_tags(path)) if path else ""
+                self.write_json({"text": lyrics})
+            except (ValueError, OSError) as error:
+                self.write_json({"error": str(error)}, 400)
         elif route.startswith("/api/lyrics/"):
             project_id = route.removeprefix("/api/lyrics/")
             if project_id not in self.server.ids:

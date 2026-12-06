@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { AudioLines, ChevronDown, Heart, History, ListMusic, Play, Plus, ScanLine } from "lucide-react";
 import { getJSON } from "./api.js";
+import { albumOwner, BrowseLink } from "./catalog_browse.jsx";
 
 export const blankMusic = { tracks: {}, likes: [], history: [], playlists: [], renders: {} };
 export const trackDragType = "application/x-fl-library-track";
@@ -11,9 +12,17 @@ export function dragTrack(event, audio) {
   event.dataTransfer.effectAllowed = "copy";
 }
 
-export function TrackSummary({ info }) {
-  const text = [info?.tags?.artist, info?.tags?.album].filter(Boolean).join(" · ");
-  return text ? <small className="row-album" title={text}>{text}</small> : null;
+export function TrackSummary({ info, browse = false, date, dateLabel }) {
+  const tags = info?.tags;
+  const parts = [
+    tags?.artist && <BrowseLink key="artist" kind="artist" name={tags.artist} />,
+    tags?.album && <BrowseLink key="album" kind="album" name={tags.album} owner={albumOwner(tags)} />,
+    date && <BrowseLink key="date" kind="date" name={date}>{dateLabel}</BrowseLink>,
+  ].filter(Boolean);
+  const text = [tags?.artist, tags?.album, dateLabel].filter(Boolean).join(" · ");
+  if (!text) return null;
+  return <small className="row-album" title={text}>{browse ?
+    parts.map((part, index) => <React.Fragment key={part.key}>{index > 0 && " · "}{part}</React.Fragment>) : text}</small>;
 }
 
 export function TonalTags({ info }) {

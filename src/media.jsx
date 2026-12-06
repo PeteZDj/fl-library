@@ -1,9 +1,9 @@
 import React, { useEffect, useRef, useState } from "react";
-import { AudioLines, Download, History, ImagePlus, Keyboard, ListMusic, Pause, Play, Repeat, SkipBack, SkipForward, Sparkles, Tag, Volume2, VolumeX, X } from "lucide-react";
+import { AudioLines, Download, History, ImagePlus, Keyboard, ListMusic, Maximize2, Pause, Play, Repeat, SkipBack, SkipForward, Sparkles, Tag, Volume2, VolumeX, X } from "lucide-react";
 import { AlbumDisc } from "./album.jsx";
 import { artworkUrl, playerTime, postMedia, trackTitle, useTrackInfo } from "./media_state.js";
 import { ignoreShortcut } from "./keyboard.js";
-import { AnalyzeButton, LikeButton, TagAutocomplete, TonalTags, TrackHistory } from "./music_ui.jsx";
+import { AnalyzeButton, LikeButton, TagAutocomplete, TonalTags, TrackHistory, TrackSummary } from "./music_ui.jsx";
 
 const TAGS = [
   ["title", "Title"], ["artist", "Artist"], ["album", "Album"], ["albumArtist", "Album artist"],
@@ -101,10 +101,14 @@ export function MusicPlayer({ track, queue, playRequest, request, cover, liveInf
 
   return <section className="music-player playback-dock" aria-label="Music player">
     <div className="dock-now-playing">
-      <button className="dock-album" onClick={() => onAlbumDesk(track)} disabled={!track} aria-label={`Open album desk for ${title}`}>
+      <button className="dock-album dock-cover-button" onClick={() => onAlbumDesk(track)} disabled={!track} aria-label={`Open album desk for ${title}`}>
         <span className="dock-cover"><AlbumDisc src={art} playing={running} /></span>
-        <span className="dock-title"><strong title={title}>{title}</strong><small>{track ? [info?.tags.artist, info?.tags.album, track.projectDate].filter(Boolean).join(" · ") || "Album desk" : "Choose a listening copy"}</small></span>
       </button>
+      <span className="dock-title"><button type="button" className="dock-track-title" onClick={() => onAlbumDesk(track)} disabled={!track} title={title}>{title}</button>
+        {track && (info?.tags.artist || info?.tags.album || track.projectDateKey) ?
+          <TrackSummary info={info} browse date={track.projectDateKey} dateLabel={track.projectDate} /> :
+          <small>{track ? "Album desk" : "Choose a listening copy"}</small>}
+      </span>
       <LikeButton audio={track} likes={likes} onLike={onLike} compact />
     </div>
     {track && <audio key={track.id} ref={player} src={`/api/audio/${track.id}`} preload="metadata" loop={repeat}
@@ -157,7 +161,7 @@ export function MusicPlayer({ track, queue, playRequest, request, cover, liveInf
   </section>;
 }
 
-export function Mp3Tagger({ track, request, cover, onCover: setCover, onAlbumDesk, liveInfo, metadata, onUpdate }) {
+export function Mp3Tagger({ track, request, cover, onCover: setCover, onAlbumDesk, liveInfo, metadata, onUpdate, onExpand, onLyrics }) {
   const { info: originalInfo, error } = useTrackInfo(track, request);
   const info = liveInfo || originalInfo;
   const [draft, setDraft] = useState(null);
@@ -263,8 +267,11 @@ export function Mp3Tagger({ track, request, cover, onCover: setCover, onAlbumDes
     ...(["albumArtist", "composer"].includes(field) ? Object.values(metadata).map(item => item.tags?.artist) : [])].filter(Boolean))];
   return (
     <form className="tag-editor" onSubmit={save}>
-      <div className="workbench-title"><Tag size={17} /><h2>MP3 tags</h2></div>
+      <div className="workbench-title"><Tag size={17} /><h2>MP3 tags</h2>
+        {onExpand && <button type="button" className="icon-button editor-expand" aria-label="Open full-screen MP3 tags" title="Full-screen MP3 tags" onClick={onExpand}><Maximize2 size={16} /></button>}
+      </div>
       <p className="tag-target" title={track.name}>{track.name}</p>
+      {onLyrics && <button type="button" className="secondary" onClick={onLyrics}>{info.hasLyrics ? "Embedded lyrics" : "Open lyrics"}</button>}
       <div className="save-tags"><TonalTags info={info} /></div>
       <AnalyzeButton track={track} request={request} onResult={onUpdate} />
       <section className="artwork-editor" aria-label="Album art">

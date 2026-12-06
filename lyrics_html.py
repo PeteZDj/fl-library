@@ -8,7 +8,7 @@ import re
 
 
 MAX_DOCUMENT_BYTES = 8 * 1024 * 1024
-ELEMENTS = set("b strong i em u s strike h1 h2 h3 p div ul ol li blockquote br hr a img pre code span font".split())
+ELEMENTS = set("b strong i em u s strike h1 h2 h3 h4 h5 h6 p div ul ol li blockquote br hr a img pre code span font".split())
 VOID = {"br", "hr", "img"}
 SKIP = {"script", "style", "iframe", "object", "template", "svg", "math"}
 IMAGE = re.compile(r"data:image/(?:png|jpeg|gif|webp);base64,([A-Za-z0-9+/=]+)")
@@ -29,6 +29,7 @@ class LyricsMarkup(HTMLParser):
         self.parts = []
         self.open_tags = []
         self.skipped = []
+        self.has_content = False
 
     def handle_starttag(self, tag, attrs):
         if tag in SKIP:
@@ -50,12 +51,13 @@ class LyricsMarkup(HTMLParser):
                 return
             alt = escape((attributes.get("alt") or "Lyric image")[:160], quote=True)
             self.parts.append(f'<img src="{src}" alt="{alt}">')
+            self.has_content = True
         elif tag == "a":
             href = (attributes.get("href") or "").strip()
             link = f' href="{escape(href, quote=True)}" rel="noreferrer"' if href.startswith(("https://", "http://", "mailto:")) else ""
             self.parts.append(f"<a{link}{color_style(attributes)}>")
         else:
-            self.parts.append(f"<{tag}{color_style(attributes)}>")
+            self.parts.append(f"<{self.output_tag(tag)}{color_style(attributes)}>")
         if tag not in VOID:
             self.open_tags.append(tag)
 
@@ -66,11 +68,16 @@ class LyricsMarkup(HTMLParser):
             return
         if tag in self.open_tags:
             while (current := self.open_tags.pop()) != tag:
-                self.parts.append(f"</{current}>")
-            self.parts.append(f"</{tag}>")
+                self.parts.append(f"</{self.output_tag(current)}>")
+            self.parts.append(f"</{self.output_tag(tag)}>")
+
+    @staticmethod
+    def output_tag(tag):
+        return "h3" if tag in {"h4", "h5", "h6"} else tag
 
     def handle_data(self, data):
         if not self.skipped:
+            self.has_content |= bool(data.strip())
             self.parts.append(escape(data, quote=False))
 
 
@@ -80,4 +87,4 @@ def clean_lyrics(markup):
     parser = LyricsMarkup()
     parser.feed(markup)
     parser.close()
-    return "".join(parser.parts + [f"</{tag}>" for tag in reversed(parser.open_tags)])
+    return "".join(parser.parts + [f"</{parser.output_tag(tag)}>" for tag in reversed(parser.open_tags)]) if parser.has_content else ""

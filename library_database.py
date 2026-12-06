@@ -54,6 +54,10 @@ class LibraryDatabase:
                           references_text = COALESCE(?, lyrics.references_text)""",
                        (project_id, html, author, references, references))
 
+    def lyric_projects(self):
+        with self.connect() as db:
+            return [row[0] for row in db.execute("SELECT project_id FROM lyrics WHERE length(trim(html)) > 0")]
+
     def backup(self):
         with TemporaryDirectory() as folder:
             copy = Path(folder) / self.path.name

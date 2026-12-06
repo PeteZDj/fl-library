@@ -2,8 +2,8 @@ import React, { useEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   AudioLines, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, CircleHelp, Copy, Disc3, Download,
-  FileAudio, FileText, FolderOpen, FolderTree, HardDrive, LayoutGrid, LibraryBig, List, ListMusic, Moon, Music2, Play, Plus, Search, Star, Sun, Tag, X,
-  Palette, ZoomIn,
+  Compass, FileAudio, FileText, FolderOpen, FolderTree, HardDrive, Info, LayoutGrid, LibraryBig, List, ListMusic, Maximize2,
+  Moon, Music2, Play, Plus, Search, Star, Sun, Tag, X, Palette, ZoomIn,
 } from "lucide-react";
 import "@fontsource-variable/geist/index.css";
 import "./style.css";
@@ -18,6 +18,8 @@ import { creativeDate, dateText, dayNumberParts } from "./beat_dates.js";
 import { ignoreShortcut, projectKey, shortcutGroups } from "./keyboard.js";
 import { AddTagButton, QuickTags, tagSuggestions } from "./quick_tags.jsx";
 import { LyricsEditor } from "./lyrics.jsx";
+import { BrowseDirectory, BrowseLink, BrowseProfile, browseEntry, buildBrowseIndex, projectDates, readBrowseRoute } from "./catalog_browse.jsx";
+import { EditorSurface } from "./editor_surface.jsx";
 
 const count = new Intl.NumberFormat("en-GB");
 const dates = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeZone: "UTC" });
@@ -26,6 +28,7 @@ const NAV = [
   ["projects", "Projects", LibraryBig],
   ["songs", "Songs", Music2],
   ["releases", "Releases", Disc3],
+  ["browse", "Browse", Compass],
   ["starred", "Starred", Star],
   ["locations", "Locations", FolderTree],
   ["calendar", "Calendar", CalendarDays],
@@ -85,7 +88,9 @@ function displayName(project, entries) {
 }
 
 function trackFor(project, audio) {
-  return { ...audio, projectId: project.id, projectName: project.name, projectDate: dateLabel(creativeDate(project) || project.created || project.modified) };
+  const projectDateKey = projectDates(project)[0];
+  return { ...audio, projectId: project.id, projectName: project.name, projectDateKey,
+    projectDate: projectDateKey ? dateLabel(projectDateKey) : "" };
 }
 
 function loopLabel(project, entry) {
@@ -238,7 +243,7 @@ function SortColumn({ label, columnClass, sort, levels, reverseMark = false, onS
   </th>;
 }
 
-function SaveTags({ project, entry, archives, songIds, label, onEdit }) {
+function SaveTags({ project, entry, archives, songIds, label, onEdit, genre, hasLyrics, onLyrics }) {
   const loop = loopLabel(project, entry);
   const audio = audioLabel(project);
   const packs = packageLocations(project, archives);
@@ -247,6 +252,11 @@ function SaveTags({ project, entry, archives, songIds, label, onEdit }) {
   const locations = locationCount(project);
   const versions = versionCount(project, songIds);
   const backups = backupCount(project);
+  const personalTags = new Map(
+    [...(entry?.tags || []), ...(genre || "").split(/[,;\/]+/)].map(value => [value.trim().toLocaleLowerCase(), value.trim()])
+  );
+  personalTags.delete("");
+  if (hasLyrics) personalTags.delete("lyrics");
   return <span className="save-tags">
     {day && <span className="tag day-tag" title={`Day number date · ${dateText(day.date)}`}>{day.code}</span>}
     {backups > 0 && <span className="tag backup-tag" title={`${count.format(backups)} exact ${backups === 1 ? "backup copy" : "backup copies"}`}>Backed up</span>}
@@ -264,12 +274,14 @@ function SaveTags({ project, entry, archives, songIds, label, onEdit }) {
     {loop && <span className="tag amber">{loop}</span>}
     {project.saveType && project.saveType !== "Regular" && <span className="tag neutral">{project.saveType}</span>}
     {project.revision && <span className="tag neutral" title={project.revisionBasis}>Rev {project.revision}</span>}
-    {entry?.tags?.map(tag => <span key={tag} className="tag project-custom-tag">{tag}</span>)}
+    {[...personalTags].map(([key, tag]) => <BrowseLink key={key} kind="tag" name={tag} className="tag project-custom-tag browse-tag" />)}
+    {hasLyrics && <button type="button" className="tag project-custom-tag browse-tag" onClick={() => onLyrics(project)} title="Open lyrics"><FileText size={12} />Lyrics</button>}
     {onEdit && <AddTagButton name={label} onClick={event => onEdit(project, label, event.currentTarget)} />}
   </span>;
 }
 
-function LibraryTable({ projects, annotations, active, onSelect, selected, onSelection, toggleStar, sort, onSort, playTrack, onAudition, archives, songsByProject, music, onLike, onEditTags }) {
+function LibraryTable({ projects, annotations, active, onSelect, selected, onSelection, toggleStar, sort, onSort, playTrack, onAudition,
+  archives, songsByProject, music, onLike, onEditTags, lyricProjects, onLyrics, onInfo, onMp3Info }) {
   return (
     <table>
       <thead><tr><th className="select-cell" scope="col"><span className="sr-only">Select saves</span></th>
@@ -306,24 +318,32 @@ function LibraryTable({ projects, annotations, active, onSelect, selected, onSel
             title={project.audio.length ? "Double-click or press Enter to play" : project.file}>
             <span className="file-icon"><Music2 size={17} /></span>
             <span className="project-text"><strong>{label}</strong>
-              <TrackSummary info={info} />
               {label !== title && <small title={project.file}>{title} · {project.file}</small>}
-              <small>{[project.version ? `FL ${project.version}` : null, date && dateText(date), project.revision, entry?.song || entry?.release].filter(Boolean).join("  ·  ")}
-                {!date && <span className="inline-date"> · {dateLabel(project.modified)}</span>}</small>
             </span>
           </button>
             <div className="row-project-tags">
-              <SaveTags project={project} entry={entry} archives={archives} songIds={songsByProject.get(project.id)} label={label} onEdit={onEditTags} />
+              <TrackSummary info={info} browse />
+              <small className="row-project-meta">{[project.version ? `FL ${project.version}` : null, project.revision, entry?.song || entry?.release].filter(Boolean).join(" · ")}
+                {date && <> · <BrowseLink kind="date" name={date}>{dateText(date)}</BrowseLink></>}
+                {!date && project.modified && <span className="inline-date"> · <BrowseLink kind="date" name={project.modified.slice(0, 10)}>{dateLabel(project.modified)}</BrowseLink></span>}</small>
+              <SaveTags project={project} entry={entry} archives={archives} songIds={songsByProject.get(project.id)} label={label} onEdit={onEditTags}
+                genre={info?.tags?.genre} hasLyrics={lyricProjects.has(project.id) || project.audio.some(item => music.tracks[item.id]?.hasLyrics)} onLyrics={onLyrics} />
               <span className="save-tags"><TonalTags info={info} /></span>
             </div>
           </td>
-          <td className="date-cell created-cell">{dateLabel(project.created)}</td>
+          <td className="date-cell created-cell"><BrowseLink kind="date" name={project.created?.slice(0, 10)}>{dateLabel(project.created)}</BrowseLink></td>
           <td className="size-cell">{bytes(project.bytes)}</td>
-          <td className="date-cell modified-cell">{dateLabel(project.modified)}</td>
+          <td className="date-cell modified-cell"><BrowseLink kind="date" name={project.modified?.slice(0, 10)}>{dateLabel(project.modified)}</BrowseLink></td>
           <td className="locations-cell">{count.format(locationCount(project))}</td>
-          <td className="playlist-cell"><PlaylistTag playlist={project.playlist} /></td>
-          <td className="audio-cell">{project.audio.length ? <button className="audio-badge row-play"
-            onClick={() => playTrack(trackFor(project, project.audio[0]))} aria-label={`Play MP3 for ${label}`}><Play size={13} />{duration(project.audio[0].seconds)}</button> : <span className="empty-dash">—</span>}</td>
+          <td className="playlist-cell"><div className="row-status"><PlaylistTag playlist={project.playlist} />
+            <button type="button" className="icon-button row-info" onClick={() => onInfo(project)} title="Open full-screen project details"
+              aria-label={`Open project info for ${label}`}><Info size={15} /></button></div></td>
+          <td className="audio-cell">{audio ? <div className="row-status">
+            <button className="audio-badge row-play" onClick={() => playTrack(trackFor(project, audio))}
+              aria-label={`Play MP3 for ${label}`}><Play size={13} />{duration(audio.seconds)}</button>
+            <button type="button" className="icon-button row-info" onClick={() => onMp3Info(trackFor(project, audio))}
+              title="Open full-screen MP3 tags" aria-label={`Open MP3 tags for ${label}`}><Tag size={13} /></button>
+          </div> : <span className="empty-dash">—</span>}</td>
           <td className="star-cell"><div className="row-favorites"><LikeButton audio={audio} likes={music.likes} onLike={onLike} compact />
             <button className="icon-button star" aria-label={`${entry?.favorite ? "Unstar" : "Star"} ${label}`}
             aria-pressed={Boolean(entry?.favorite)} onClick={() => toggleStar(project.id)}><Star size={17} fill={entry?.favorite ? "currentColor" : "none"} /></button></div></td>
@@ -333,7 +353,8 @@ function LibraryTable({ projects, annotations, active, onSelect, selected, onSel
   );
 }
 
-function LibraryGallery({ projects, annotations, active, onSelect, selected, onSelection, toggleStar, onAudition, archives, songsByProject, music, onLike, onEditTags }) {
+function LibraryGallery({ projects, annotations, active, onSelect, selected, onSelection, toggleStar, onAudition,
+  archives, songsByProject, music, onLike, onEditTags, lyricProjects, onLyrics, onInfo, onMp3Info }) {
   return <div className="gallery" aria-label="Project gallery">
     {projects.map(project => {
       const info = music.tracks[project.audio[0]?.id];
@@ -352,21 +373,26 @@ function LibraryGallery({ projects, annotations, active, onSelect, selected, onS
             {audio && <span className="save-audio"><FileAudio size={13} />{duration(audio.seconds)}</span>}
           </span>
           <span className="save-card-name">{label}</span>
-          <TrackSummary info={info} />
           <span className="save-card-data">{[project.version && `FL ${project.version}`, date ? dateText(date) : dateLabel(project.modified)].filter(Boolean).join(" · ")}</span>
           <span className="save-card-data">Created {dateLabel(project.created)} · {bytes(project.bytes)}</span>
           {(project.revision || note?.song || note?.release) && <span className="save-card-data save-card-context">
             {[project.revision, note?.song || note?.release].filter(Boolean).join(" · ")}
           </span>}
         </button>
+        <TrackSummary info={info} browse date={projectDates(project)[0]} dateLabel={projectDates(project)[0] ? dateLabel(projectDates(project)[0]) : ""} />
         <div className="save-card-tools">
           <input type="checkbox" checked={selected.has(project.id)} onChange={() => onSelection(project.id)} aria-label={`Select ${label}`} />
           <PlaylistTag playlist={project.playlist} />
+          <button type="button" className="icon-button row-info" onClick={() => onInfo(project)}
+            title="Open full-screen project details" aria-label={`Open project info for ${label}`}><Info size={15} /></button>
+          {audio && <button type="button" className="icon-button row-info" onClick={() => onMp3Info(trackFor(project, audio))}
+            title="Open full-screen MP3 tags" aria-label={`Open MP3 tags for ${label}`}><Tag size={13} /></button>}
           <LikeButton audio={audio} likes={music.likes} onLike={onLike} compact />
           <button className="icon-button star" aria-label={`${note?.favorite ? "Unstar" : "Star"} ${label}`}
             aria-pressed={Boolean(note?.favorite)} onClick={() => toggleStar(project.id)}><Star size={17} fill={note?.favorite ? "currentColor" : "none"} /></button>
         </div>
-        <SaveTags project={project} entry={note} archives={archives} songIds={songsByProject.get(project.id)} label={label} onEdit={onEditTags} />
+        <SaveTags project={project} entry={note} archives={archives} songIds={songsByProject.get(project.id)} label={label} onEdit={onEditTags}
+          genre={info?.tags?.genre} hasLyrics={lyricProjects.has(project.id) || project.audio.some(item => music.tracks[item.id]?.hasLyrics)} onLyrics={onLyrics} />
         <span className="save-tags"><TonalTags info={info} /></span>
       </article>;
     })}
@@ -399,7 +425,8 @@ function LocationPaths({ project }) {
 }
 
 function Details({ project, entry, target, archiveVerified, save, onClose, songNames, releaseNames, related,
-  onSelect, playTrack, onQueue, onTags, archives, songIds, music, onLike, onMusic, onTrackUpdate, refreshMusic, activePlaylist }) {
+  onSelect, playTrack, onQueue, onTags, archives, songIds, music, onLike, onMusic, onTrackUpdate, refreshMusic, activePlaylist,
+  onExpand, hasLyrics, onLyrics }) {
   const [draft, setDraft] = useState({ ...blankNotes, ...entry });
   const previous = React.useRef({ ...blankNotes, ...entry });
   const [audioIndex, setAudioIndex] = useState(0);
@@ -443,13 +470,17 @@ function Details({ project, entry, target, archiveVerified, save, onClose, songN
     <section className="details" id="project-details" aria-label="Project details">
       <div className="details-head">
         <div className="detail-icon"><FolderOpen size={21} /></div>
-        <button className="icon-button close-detail" onClick={onClose} aria-label="Close project details"><X size={20} /></button>
+        {(onExpand || onClose) && <div className="close-detail detail-head-tools">
+          {onExpand && <button type="button" className="icon-button" onClick={onExpand} aria-label="Open full-screen project details" title="Full-screen project details"><Maximize2 size={17} /></button>}
+          {onClose && <button type="button" className="icon-button" onClick={onClose} aria-label="Close project details"><X size={20} /></button>}
+        </div>}
         <h2>{displayName(project, { [project.id]: entry })}</h2>
         <div className="detail-file">{project.file}</div>
         <div className="detail-tags"><PlaylistTag playlist={project.playlist} />
           <span className="tag neutral">{project.version ? `FL ${project.version}` : "Build unknown"}</span>
           {codedDate && <span className="tag neutral">{dateText(codedDate)}</span>}
-          <SaveTags project={project} entry={entry} archives={archives} songIds={songIds} />
+          <SaveTags project={project} entry={entry} archives={archives} songIds={songIds} genre={info?.tags?.genre}
+            hasLyrics={hasLyrics} onLyrics={onLyrics} />
         </div>
       </div>
       <div className="details-body">
@@ -466,7 +497,7 @@ function Details({ project, entry, target, archiveVerified, save, onClose, songN
               <LikeButton audio={audio} likes={music.likes} onLike={onLike} />
             </div>
             <small>{audio.name}{audio.match === "Older than FLP" ? " · Older than this save" : ""}</small>
-            <TrackSummary info={info} />
+            <TrackSummary info={info} browse />
             <div className="save-tags"><TonalTags info={info} /></div>
             <AnalyzeButton track={track} request={getJSON} onResult={onTrackUpdate} />
             {music.playlists.length > 0 && <Select label="Add to playlist" value="" onChange={id => id && onMusic({action:"add", playlist:id, id:audio.id}, "Added to playlist")}>
@@ -632,6 +663,8 @@ const pageIntro = {
 function App() {
   const [data, setData] = useState(null);
   const [music, setMusic] = useState(blankMusic);
+  const [lyricProjects, setLyricProjects] = useState(new Set());
+  const [browseRoute, setBrowseRoute] = useState(() => readBrowseRoute(location.hash));
   const [playlistId, setPlaylistId] = useState("");
   const [listName, setListName] = useState("");
   const [playlistSeed, setPlaylistSeed] = useState("");
@@ -640,7 +673,7 @@ function App() {
   const [tagPicker, setTagPicker] = useState(null);
   const lyricDrafts = React.useRef(new Map());
   const [error, setError] = useState("");
-  const [view, setView] = useState("projects");
+  const [view, setView] = useState(() => readBrowseRoute(location.hash) ? "browse" : "projects");
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("");
   const [year, setYear] = useState("");
@@ -676,6 +709,31 @@ function App() {
 
   const refreshMusic = React.useCallback(() => getJSON("/api/music").then(setMusic).catch(error => setToast(error.message)), []);
   useEffect(() => { refreshMusic(); }, [refreshMusic]);
+  useEffect(() => {
+    getJSON("/api/lyrics-index").then(ids => setLyricProjects(new Set(ids))).catch(error => setToast(error.message));
+  }, []);
+  useEffect(() => {
+    function followBrowseLink() {
+      const route = readBrowseRoute(location.hash);
+      setBrowseRoute(route);
+      setView(current => route ? "browse" : current === "browse" ? "projects" : current);
+      if (route) {
+        setBrowseScope(null);
+        setGroup("");
+        setFilter("");
+        setQuery("");
+        setYear("");
+        setStage("");
+        setModal("");
+        setSort(value => value === "playlist-order" ? "new" : value);
+        setPage(0);
+        setLoadedPages(1);
+        listRoot.current?.scrollTo({ top: 0 });
+      }
+    }
+    window.addEventListener("hashchange", followBrowseLink);
+    return () => window.removeEventListener("hashchange", followBrowseLink);
+  }, []);
   useEffect(() => {
     function keepDrafts(event) {
       if (lyricDrafts.current.size) event.preventDefault();
@@ -722,6 +780,9 @@ function App() {
   }, [projects]);
   const activePlaylist = music.playlists.find(item => item.id === playlistId);
   const knownTags = useMemo(() => tagSuggestions(annotations, music.tracks), [annotations, music.tracks]);
+  const browseIndex = useMemo(() => buildBrowseIndex(projects, annotations, music.tracks, lyricProjects),
+    [projects, annotations, music.tracks, lyricProjects]);
+  const entity = view === "browse" ? browseEntry(browseIndex, browseRoute) : null;
   const archives = locationIndex.archives;
   const songsByProject = useMemo(() => {
     const byName = new Map();
@@ -751,7 +812,8 @@ function App() {
     return values;
   }, [view, projects, annotations]);
   const current = projects.find(item => item.id === active);
-  const lyricsTrack = current && current.audio.length ? trackFor(current, current.audio[0]) : null;
+  const lyricsAudio = current?.audio.find(item => music.tracks[item.id]?.hasLyrics) || current?.audio[0];
+  const lyricsTrack = lyricsAudio ? trackFor(current, lyricsAudio) : null;
   const lyricsInfo = music.tracks[lyricsTrack?.id];
   const lyricsTitle = current && (lyricsInfo?.tags?.title || displayName(current, annotations));
   const related = useMemo(() => {
@@ -771,6 +833,7 @@ function App() {
     const seen = new Set();
     const list = projects.filter(item => {
       if (scopedIds && !scopedIds.has(item.id)) return false;
+      if (view === "browse" && browseRoute?.name && !entity?.projects.has(item.id)) return false;
       const entry = annotations[item.id] || blankNotes;
       const name = collectionName(item, entry, view);
       if ((view === "songs" || view === "releases") && (!name || (group && group !== name))) return false;
@@ -785,6 +848,7 @@ function App() {
           || filter === "zip" && !packageLocations(item, archives).length
           || filter === "zip-loop" && !packageLocations(item, archives).some(pack => pack.loop)
           || filter === "backed-up" && !backupCount(item)
+          || filter === "has-lyrics" && !lyricProjects.has(item.id) && !item.audio.some(audio => music.tracks[audio.id]?.hasLyrics)
           || filter === "loop" && !loopLabel(item, entry)
           || filter === "multiple-locations" && locationCount(item) < 2
           || filter === "versions" && versionCount(item, songsByProject.get(item.id)) < 2
@@ -795,7 +859,10 @@ function App() {
         ...item.audio.flatMap(audio => Object.values(music.tracks[audio.id]?.tags || {})),
         encodedDates.get(item.id), ...(item.locations || []).flatMap(location => [location.path, location.member])].some(text => (text || "").toLocaleLowerCase().includes(q));
     }).flatMap(item => {
-      if (!included) return [item];
+      if (!included) {
+        const matching = entity?.projects.get(item.id);
+        return matching?.size ? [{ ...item, audio: item.audio.filter(clip => matching.has(clip.id)) }] : [item];
+      }
       const audio = item.audio.filter(clip => included.has(clip.id) && !seen.has(clip.id));
       for (const clip of audio) seen.add(clip.id);
       return audio.map(clip => ({...item, audio:[clip]}));
@@ -815,7 +882,8 @@ function App() {
     };
     const [value, direction] = options[sortMode];
     return list.sort((a, b) => compareOptional(value(a), value(b), direction));
-  }, [projects, annotations, query, view, filter, year, stage, sortMode, group, archives, scopedIds, dateMode, encodedDates, songsByProject, activePlaylist, music.likes, music.tracks]);
+  }, [projects, annotations, query, view, filter, year, stage, sortMode, group, archives, scopedIds, dateMode, encodedDates,
+    songsByProject, activePlaylist, music.likes, music.tracks, lyricProjects, entity, browseRoute]);
   const pageLimit = pageSize === "all" ? Math.max(filtered.length, 1) : Number(pageSize);
   const lastPage = Math.max(0, Math.ceil(filtered.length / pageLimit) - 1);
   const currentPage = Math.min(page, lastPage);
@@ -957,10 +1025,32 @@ function App() {
     setMusic(previous => ({ ...previous, tracks: { ...previous.tracks, [id]: info } }));
   }
 
-  function openTags(item) {
+  function openTags(item, expanded = false) {
+    if (!item) return;
     setTaggedTrack(item);
     setWorkbenchTab("tags");
+    if (expanded) setModal("expand-tags");
     showWorkbench();
+  }
+
+  function openInfo(project) {
+    setActive(project.id);
+    setWorkbenchTab("project");
+    setModal("expand-project");
+  }
+
+  function openLyrics(project) {
+    setActive(project.id);
+    setWorkbenchTab("lyrics");
+    setModal("lyrics");
+  }
+
+  function saveLyricsFlag(id, hasLyrics) {
+    setLyricProjects(previous => {
+      const next = new Set(previous);
+      if (hasLyrics) next.add(id); else next.delete(id);
+      return next;
+    });
   }
 
   function openAlbumDesk(item, tagDraft = null) {
@@ -994,6 +1084,13 @@ function App() {
     setSelection(new Set());
   }
   function changeView(tab) {
+    if (tab === "browse") {
+      setBrowseRoute({ kind: "artist", name: "", owner: "" });
+      location.hash = "#browse/artist";
+    } else if (readBrowseRoute(location.hash)) {
+      history.replaceState(null, "", location.pathname + location.search);
+      setBrowseRoute(null);
+    }
     if (tab !== view) window.scrollTo({ top: 0 });
     setView(tab);
     if (tab === "playlist") { setSort("playlist-order"); setDateMode("file"); }
@@ -1049,7 +1146,7 @@ function App() {
         onPlaylist={id => { setPlaylistId(id); changeView("playlist"); }} onCreate={startPlaylist}
         onAdd={(playlist,id) => editMusic({action:"add",playlist,id},"Added to playlist")} />}>
       <header className="page-head"><div><h1>{({ projects: "Project library", locations: "Project locations", calendar: "Beat calendar", liked: "Liked songs", history: "Listening history", playlist: activePlaylist?.name || "Playlist" })[view] || NAV.find(row => row[0] === view)?.[1]}</h1>
-        <p>{pageIntro[view]}</p></div>
+        <p>{view === "browse" ? "Explore artists, albums, dates, and tags from your local library." : pageIntro[view]}</p></div>
         <div className="page-actions"><ZoomControl zoom={zoom} onChange={setZoom} />
           {view === "playlist" && activePlaylist && <button className="secondary" onClick={() => { setListName(activePlaylist.name); setModal("rename-list"); }}>Rename playlist</button>}
           <button className="secondary header-plan" onClick={() => setModal("plan")}><HardDrive size={17} /> {data.archiveVerified ? "View verified archive" : "Review copy plan"}</button></div>
@@ -1061,7 +1158,9 @@ function App() {
           view === "calendar" ? <CalendarWorkspace projects={projects} nameFor={project => displayName(project, annotations)}
             onSelect={selectRow} onBrowse={browseProjects} onAudition={auditionProject}
             onPlay={project => playTrack(trackFor(project, project.audio[0]))} duration={duration} /> :
+          view === "browse" && !browseRoute?.name ? <BrowseDirectory index={browseIndex} kind={browseRoute?.kind || "artist"} /> :
           <section className="results panel" aria-label="Project results">
+          {view === "browse" && browseRoute?.name && <BrowseProfile entry={entity} route={browseRoute} index={browseIndex} />}
           <div className="controls">
             <label className="search"><Search size={19} /><input value={query} placeholder="Search projects, builds, or paths…" aria-label="Search projects"
               onChange={e => { setQuery(e.target.value); resetResults(); }} />{query && <button className="icon-button" aria-label="Clear search" onClick={() => { setQuery(""); resetResults(); }}><X size={17} /></button>}</label>
@@ -1074,7 +1173,7 @@ function App() {
                 <option value="zip-loop">Possible ZIP loop packs</option>
                 <option value="loop">Loop and short-save indicators</option>
                 <option value="backed-up">Backed up</option><option value="multiple-locations">Multiple file locations</option>
-                <option value="versions">Multiple indexed versions</option>
+                <option value="versions">Multiple indexed versions</option><option value="has-lyrics">Has lyrics</option>
               </Select>
               <Select label="Filter by year" value={year} onChange={v => { setYear(v); resetResults(); }}>
                 <option value="">All years</option>{years.map(y => <option key={y}>{y}</option>)}
@@ -1117,7 +1216,8 @@ function App() {
           <div className="table-wrap" ref={listRoot} tabIndex={0} aria-label="Scrollable project results">
             {filtered.length ? <ResultsView projects={filtered.slice(offset, end)} annotations={annotations} active={active}
               selected={selection} onSelect={selectRow} toggleStar={toggleStar} sort={sortMode} onSort={chooseSort} playTrack={playTrack}
-              onAudition={auditionProject} archives={archives} songsByProject={songsByProject} music={music} onLike={likeTrack} onEditTags={openQuickTags} onSelection={id => setSelection(prev => {
+              onAudition={auditionProject} archives={archives} songsByProject={songsByProject} music={music} onLike={likeTrack} onEditTags={openQuickTags}
+              lyricProjects={lyricProjects} onLyrics={openLyrics} onInfo={openInfo} onMp3Info={item => openTags(item, true)} onSelection={id => setSelection(prev => {
                 const next = new Set(prev); if (next.has(id)) next.delete(id); else next.add(id); return next;
               })} /> : <div className="empty"><CircleHelp size={27} /><h2>{!groups.size && (view === "songs" || view === "releases") && !query ? "No groups yet" : "No matching saves"}</h2>
               <p>{!groups.size && (view === "songs" || view === "releases") && !query ? "Assign a group in project details or select several saves and organize them together." : "Try a different search or clear your filters."}</p>
@@ -1135,25 +1235,42 @@ function App() {
         <aside className="right-workbench panel" id="project-workbench" aria-label="Project and audio tools">
           <div className="workbench-tabs" role="group" aria-label="Right panel view">
             <button aria-pressed={workbenchTab === "project"} onClick={() => setWorkbenchTab("project")}><FolderOpen size={16} />Project details</button>
-            <button aria-pressed={workbenchTab === "tags"} onClick={() => { if (!taggedTrack && track) setTaggedTrack(track); setWorkbenchTab("tags"); }}><Tag size={16} />MP3 tags</button>
+            <button aria-pressed={workbenchTab === "tags"} onClick={() => {
+              const initial = taggedTrack || (current?.audio[0] ? trackFor(current, current.audio[0]) : track);
+              if (initial) openTags(initial); else setWorkbenchTab("tags");
+            }}><Tag size={16} />MP3 tags</button>
             <button aria-pressed={workbenchTab === "lyrics"} onClick={() => setWorkbenchTab("lyrics")}><FileText size={16} />Lyrics</button>
           </div>
-          <div className="workbench-scroll" key={active || "empty"} hidden={workbenchTab !== "project"}><div className="workbench-scaled">
-            {current ? <Details project={current} entry={annotations[current.id]} target={data.target} archiveVerified={data.archiveVerified} save={save}
-              onClose={() => setActive("")} onSelect={selectRow} related={related} playTrack={playTrack} onQueue={queueTrack} onTags={openTags}
+          <div className="workbench-scroll" hidden={workbenchTab !== "project"}>
+            <EditorSurface title="Project details" expanded={modal === "expand-project"} onClose={() => setModal("")}
+              toolbar={current && <>
+                {current.audio[0] && <button type="button" className="secondary" onClick={() => openTags(trackFor(current, current.audio[0]), true)}><Tag size={15} />MP3 tags</button>}
+                <button type="button" className="secondary" onClick={() => openLyrics(current)}><FileText size={15} />Lyrics</button>
+              </>}>
+            {current ? <Details key={current.id} project={current} entry={annotations[current.id]} target={data.target} archiveVerified={data.archiveVerified} save={save}
+              onExpand={modal === "expand-project" ? null : () => openInfo(current)}
+              onClose={modal === "expand-project" ? null : () => setActive("")} onSelect={selectRow} related={related} playTrack={playTrack}
+              onQueue={queueTrack} onTags={item => openTags(item, modal === "expand-project")}
               archives={archives} songIds={songsByProject.get(current.id)} music={music} onLike={likeTrack} onMusic={editMusic}
+              hasLyrics={lyricProjects.has(current.id) || current.audio.some(item => music.tracks[item.id]?.hasLyrics)} onLyrics={openLyrics}
               onTrackUpdate={updateTrack} refreshMusic={refreshMusic} activePlaylist={view === "playlist" ? activePlaylist : null}
               songNames={[...new Set(Object.values(annotations).map(entry => entry.song).filter(Boolean))]}
               releaseNames={[...new Set(Object.values(annotations).map(entry => entry.release).filter(Boolean))]} /> :
               <p className="workbench-empty">Select a project to inspect its saves and file locations.</p>}
-          </div></div>
-          <div className="workbench-scroll" key={`tags-${taggedTrack?.id || "empty"}`} hidden={workbenchTab !== "tags"}><div className="workbench-scaled">
-            <Mp3Tagger track={taggedTrack} request={getJSON} cover={draftCovers[taggedTrack?.id]} liveInfo={music.tracks[taggedTrack?.id]} metadata={music.tracks} onUpdate={updateTrack}
-              onCover={cover => setDraftCover(taggedTrack.id, cover)} onAlbumDesk={openAlbumDesk} />
-          </div></div>
+            </EditorSurface>
+          </div>
+          <div className="workbench-scroll" hidden={workbenchTab !== "tags"}>
+            <EditorSurface title="MP3 tags" expanded={modal === "expand-tags"} onClose={() => setModal("")}>
+              <Mp3Tagger key={taggedTrack?.id || "empty"} track={taggedTrack} request={getJSON} cover={draftCovers[taggedTrack?.id]}
+                liveInfo={music.tracks[taggedTrack?.id]} metadata={music.tracks} onUpdate={updateTrack}
+                onCover={cover => setDraftCover(taggedTrack.id, cover)} onAlbumDesk={openAlbumDesk}
+                onExpand={modal === "expand-tags" ? null : () => openTags(taggedTrack, true)}
+                onLyrics={projects.some(item => item.id === taggedTrack?.projectId) ? () => openLyrics(projects.find(item => item.id === taggedTrack.projectId)) : null} />
+            </EditorSurface>
+          </div>
           {workbenchTab === "lyrics" && modal !== "lyrics" && <div className="workbench-scroll"><div className="workbench-scaled">
             {current ? <LyricsEditor key={current.id} id={current.id} title={lyricsTitle} drafts={lyricDrafts}
-              track={lyricsTrack} info={lyricsInfo} onAnalyze={updateTrack} onExpand={() => setModal("lyrics")} />
+              track={lyricsTrack} info={lyricsInfo} onAnalyze={updateTrack} onSaved={saveLyricsFlag} onExpand={() => setModal("lyrics")} />
               : <p className="workbench-empty">Select a project to edit its lyrics.</p>}
           </div></div>}
         </aside>
@@ -1170,7 +1287,7 @@ function App() {
         onSave={tags => save({ [tagPicker.projectId]: { tags } })} />}
       {modal === "lyrics" && current && <Modal title="Lyrics editor" className="lyrics-modal" onClose={() => setModal("")}>
         <LyricsEditor key={current.id} id={current.id} title={lyricsTitle} drafts={lyricDrafts}
-          track={lyricsTrack} info={lyricsInfo} onAnalyze={updateTrack} onDone={() => setModal("")} />
+          track={lyricsTrack} info={lyricsInfo} onAnalyze={updateTrack} onSaved={saveLyricsFlag} onDone={() => setModal("")} />
       </Modal>}
       {(modal === "new-list" || modal === "rename-list") && <Modal title={modal === "new-list" ? "New playlist" : "Rename playlist"} onClose={() => { if (!listSaving) setModal(""); }}>
         <form className="bulk-form" onSubmit={submitPlaylist}>

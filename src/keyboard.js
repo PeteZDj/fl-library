@@ -5,7 +5,7 @@ export const shortcutGroups = [
 
 export function ignoreShortcut(event) {
   return event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || event.target?.isContentEditable
-    || Boolean(event.target?.closest?.("input, textarea, select, [role='textbox']") || document.querySelector("dialog[open]"));
+    || Boolean(event.target?.closest?.("input, textarea, select, [role='textbox']") || document.querySelector("dialog[open]:not(.editor-surface-inline)"));
 }
 
 export function projectKey(event, project, audition) {
